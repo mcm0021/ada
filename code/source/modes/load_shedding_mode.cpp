@@ -91,7 +91,9 @@ bool LoadSheddingMode::process_edge(long long s, long long d, long long l, long 
 
                         if (cur_edge->id == new_sgt_id) *new_sgt_out = nullptr;
 
-                        deleted_edges.push_back({cur_edge->s, cur_edge->d, cur_edge->label, cur_edge->id});
+                        deleted_edges.push_back({
+                            cur_edge->s, cur_edge->d, cur_edge->label,
+                            cur_edge->id, cur_edge->timestamp});
                         ranks[i].remove(cur_edge->id);
                         ctx.sg->delete_timed_edge(cur_edge->time_pos); // delete from time list
                         ctx.sg->remove_edge(cur_edge->s, cur_edge->d, cur_edge->label, time); // delete from adjacency list

@@ -9,6 +9,7 @@
 #include "streaming_graph.h"
 #include "S-PATH.h"
 #include "LM-SRPQ.h"
+#include "Mwp.h"
 
 // ---------------------------------------------------------------------------
 // IQueryProcessor  —  common interface for all path-query algorithms
@@ -20,6 +21,8 @@ public:
     // Process one incoming edge; returns true if a new result was produced.
     virtual bool insert_edge(long long s, long long d, long long label,
                              long long timestamp) = 0;
+
+    virtual void set_window_size(int) {}
 
     // Expire nodes/results older than eviction_time.
     // deleted_edges contains the edges removed from the streaming graph in
@@ -112,6 +115,51 @@ public:
     }
 };
 
+
+// ---------------------------------------------------------------------------
+// MwpProcessor  —  wraps MWP
+//
+// ---------------------------------------------------------------------------
+class MwpProcessor final : public IQueryProcessor {
+    Mwp impl_;
+    int window_size_;
+    double garbage_collection_threshold_;
+
+public:
+    MwpProcessor(FiniteStateAutomaton& fsa, streaming_graph& sg, Sink& sink,
+                    int window_size = 10,
+                    double garbage_collection_threshold = 0.5)
+        : impl_(fsa, sg, sink)
+        , window_size_(window_size)
+        , garbage_collection_threshold_(garbage_collection_threshold) {}
+
+    void set_window_size(int window_size) override {
+        window_size_ = window_size;
+    }
+
+    void set_garbage_collection_threshold(double threshold) {
+        garbage_collection_threshold_ = threshold;
+    }
+
+    bool insert_edge(long long s, long long d, long long label,
+                     long long timestamp) override {
+        impl_.window_size = window_size_;
+        return impl_.insert_edge(s, d, label, timestamp);
+    }
+
+    void expire_forest(
+        long long eviction_time,
+        const std::vector<streaming_graph::expired_edge_info>& deleted_edges) override {
+        impl_.window_size = window_size_;
+        impl_.expire_forest(eviction_time, deleted_edges);
+    }
+
+    void shed_edges(
+        const std::vector<streaming_graph::expired_edge_info>& deleted_edges) override {
+        impl_.expire_forest(0, deleted_edges);
+    }
+};
+
 // ---------------------------------------------------------------------------
 // QueryProcessorFactory  —  maps algorithm IDs to concrete processors
 //
@@ -124,6 +172,7 @@ public:
     // Supported algorithm IDs — use these constants instead of raw integers.
     static constexpr int ALGO_S_PATH  = 1;
     static constexpr int ALGO_LM_SRPQ = 2;
+    static constexpr int ALGO_MWP = 3;
 
     struct LmSrpqConfig {
         double candidate_rate    = 0.2;
@@ -146,6 +195,8 @@ public:
                     fsa, sg, sink,
                     lm_cfg.candidate_rate,
                     lm_cfg.benefit_threshold);
+            case ALGO_MWP:
+                return std::make_unique<MwpProcessor>(fsa, sg, sink);
 
             default:
                 throw std::invalid_argument(

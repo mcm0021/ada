@@ -29,6 +29,10 @@ public:
             edge->s, edge->d, edge->label, edge->timestamp);
     }
 
+    void set_window_size(int window_size) const {
+        processor_->set_window_size(window_size);
+    }
+
     // Expire state after sliding the window.
     void update_state(
         long long eviction_time,

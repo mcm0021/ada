@@ -82,7 +82,7 @@ struct MemoryEstimatorAdjL {
 class streaming_graph {
 public:
     struct expired_edge_info {
-        long long src, dst, label, id;
+        long long src, dst, label, id, timestamp;
     };
 
     int shed_count = 0;
@@ -310,7 +310,7 @@ public:
             if (cur->timestamp >= eviction_time)
                 break;
 
-            deleted_edges.push_back({cur->s, cur->d, cur->label, cur->id});
+            deleted_edges.push_back({cur->s, cur->d, cur->label, cur->id, cur->timestamp});
 
             // Detach and delete the timed_edge node from the list
             timed_edge* te = time_list_head;

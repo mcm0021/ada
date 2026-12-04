@@ -156,6 +156,9 @@ int main(int argc, char *argv[]) {
         case 2:
             cout << "LMSRPQ" << endl;
             break;
+        case 3:
+            cout << "MWP" << endl;
+            break;
         default:
             cerr << "ERROR: Unknown path algorithm" << endl;
             exit(4);
@@ -244,6 +247,7 @@ int main(int argc, char *argv[]) {
 
         is_shed = mode_handler->process_edge(s, d, l, time, ctx, &new_sgt);
         if (new_sgt) {  // Only process query if an edge was created (not shed in load shedding mode)
+            ctx.q->set_window_size(static_cast<int>(ctx.size));
             ctx.q->run(new_sgt);
         }
 

@@ -9,6 +9,7 @@ public:
     bool dirty; 
     unsigned int lower_timestamp;
     unsigned int upper_timestamp;
+    std::map<unsigned int, unsigned int> time_ranges; // key: start, value: end
 };
 
 
@@ -38,14 +39,7 @@ public:
         root->node_ID = root_ID;
         root->state = state;
         root->dirty = false;
-        add_root_window(timestamp, window_size);
-    }
-
-    void add_root_window(unsigned int timestamp, unsigned int window_size) {
-        const unsigned long long window_end =
-            static_cast<unsigned long long>(timestamp) + window_size;
-        root->lower_timestamp = timestamp;
-        root->upper_timestamp = window_end;
+        root->time_ranges.insert(std::make_pair(0,  std::numeric_limits<unsigned int>::max())); 
     }
 
     MwpNode* get_root() {

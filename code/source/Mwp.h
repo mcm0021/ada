@@ -15,10 +15,11 @@ public:
     Sink &sink;
 
     std::unordered_map<unsigned long long, vector<pair<unsigned long long, rooted_digraph*>>> graph_union; 
+    std::unordered_map<long long, rooted_digraph*> root_digraphs;
     std::vector<rooted_digraph*> digraphs;
     std::vector<streaming_graph::expired_edge_info> total_deleted_edges;
     unsigned int window_size = 259200;
-    unsigned int garbage_collection_threshold = 50; // percentage of edges to trigger garbage collection
+    unsigned int garbage_collection_threshold = 50000000; // percentage of edges to trigger garbage collection
 
     Mwp(FiniteStateAutomaton &aut, streaming_graph &g, Sink &sink)
         : aut(aut), g(g), sink(sink) {}
@@ -27,7 +28,10 @@ public:
 
         total_deleted_edges.insert(total_deleted_edges.end(), deleted_edges.begin(), deleted_edges.end());
 
+        cout << "Current total_deleted_edges size: " << total_deleted_edges.size() << endl;
+
         if (total_deleted_edges.size() > garbage_collection_threshold) {
+            cout << "Triggering dirty garbage collection at eviction_time: " << eviction_time << endl;
             dirty_garbage_collection(eviction_time, total_deleted_edges);
             total_deleted_edges.clear();
         }
@@ -174,6 +178,7 @@ public:
 
     bool insert_edge(long long s, long long d, long long label,
                      long long timestamp) {
+
         total_deleted_edges.erase(
             std::remove_if(total_deleted_edges.begin(), total_deleted_edges.end(),
                 [s, d, label, timestamp](const streaming_graph::expired_edge_info& edge) {
@@ -184,18 +189,13 @@ public:
 
         const unsigned long matches_before = sink.total_matches;
 
-        if (aut.getNextState(0, label) != -1 && graph_union.find(merge_long_long(s, 0)) == graph_union.end()) {
-            // we need to build a new rooted digraph
-            rooted_digraph* new_digraph = new rooted_digraph();
-            new_digraph->set_root(s, timestamp, 0, window_size);
-            graph_union[merge_long_long(s, 0)] = std::vector<std::pair<unsigned long long, rooted_digraph*>>();
-            graph_union[merge_long_long(s, 0)].push_back(std::make_pair(timestamp, new_digraph));
-            digraphs.push_back(new_digraph); // Only create if edge is valid for the initial state?! 
-            new_digraph->add_root_window(timestamp, window_size); 
-        } else if (aut.getNextState(0, label) != -1) {
-            for (auto& [_, digraph] : graph_union[merge_long_long(s, 0)]) {
-                digraph->add_root_window(timestamp, window_size);
-            }
+        if (aut.getNextState(0, label) != -1 && root_digraphs.find(s) == root_digraphs.end()) {
+            auto* nd = new rooted_digraph();
+            nd->set_root(s, 0, 0, 0);
+            root_digraphs[s] = nd;
+            graph_union[merge_long_long(s, 0)].push_back({timestamp, nd});
+            digraphs.push_back(nd);
+            root_digraphs[s] = nd;
         }
 
         vector<pair<long long, long long>> vec = aut.getStatePairsWithTransition(label); // find all the state pairs that can accept this label
@@ -203,8 +203,8 @@ public:
             unsigned int src_state = fst;
             unsigned int dst_state = snd;
 
-            vector<pair<unsigned long long, rooted_digraph*>>& digraphs = graph_union[merge_long_long(s, src_state)];
-            for (auto& [_, digraph] : digraphs) {
+            auto current_digraphs = graph_union[merge_long_long(s, src_state)];
+            for (auto& [_, digraph] : current_digraphs) {
                 if (digraph->get_node(s, src_state) == nullptr) {
                     // If the source node doesn't exist in the digraph, skip this digraph
                     continue;
@@ -240,23 +240,29 @@ public:
             dst_node->upper_timestamp = timestamp; 
         }
 
-        unsigned int lower_intersection_timestamp = std::max(src_node->lower_timestamp, timestamp);
-        unsigned int upper_intersection_timestamp = std::min(src_node->upper_timestamp, timestamp + window_size - 1);
-        
-        unsigned int lower_union_timestamp  = std::min(lower_intersection_timestamp, dst_node->lower_timestamp);
-        unsigned int upper_union_timestamp  = std::max(upper_intersection_timestamp, dst_node->upper_timestamp);
-       
-        bool times_changed = (lower_union_timestamp != dst_node->lower_timestamp) || (upper_union_timestamp != dst_node->upper_timestamp);
-        dst_node->lower_timestamp = lower_union_timestamp;
-        dst_node->upper_timestamp = upper_union_timestamp;
 
-        if ((dst_node->lower_timestamp != dst_node->upper_timestamp) && (!already_exists || times_changed)) {
-            if (!already_exists) {
-                digraph->add_edge(src_node, dst_node, label, timestamp);
-                graph_union[merge_long_long(d, dst_state)].push_back(std::make_pair(timestamp, digraph));
+        std::vector<std::pair<unsigned int, unsigned int>> src_ranges(
+            src_node->time_ranges.begin(), src_node->time_ranges.end());
+
+        bool times_changed = false;
+        for (const auto& [start, end] : src_ranges) {
+            unsigned int lo = std::max(start, timestamp);
+            unsigned int hi = std::min(end, timestamp + window_size);
+
+            if (lo <= hi) {
+                bool merged = add_range(dst_node, lo, hi);
+                times_changed = times_changed || merged;
             }
+        }
 
-            if (aut.isFinalState(dst_state) && !already_exists) {
+        if (!dst_node->time_ranges.empty() && !already_exists) {
+            digraph->add_edge(src_node, dst_node, label, timestamp);
+            graph_union[merge_long_long(d, dst_state)].push_back(std::make_pair(timestamp, digraph));
+        }
+
+        if (times_changed) {
+    
+            if (aut.isFinalState(dst_state) && d != digraph->get_root()->node_ID) {
                 sink.addEntry(digraph->get_root()->node_ID, d, timestamp);
             }
 
@@ -270,5 +276,31 @@ public:
                 }
             }
         }
+    }
+
+    private:
+    bool add_range(MwpNode* node, unsigned int start, unsigned int end) {
+        if (start >= end) return false>;
+
+        auto& ranges = node->time_ranges;
+        auto it = ranges.upper_bound(start);
+
+        if (it != ranges.begin()) {
+            auto prev = std::prev(it);
+
+            if (prev->second >= end) return false;
+            if (prev->second >= start) {
+                start = prev->first;
+                it = ranges.erase(prev);
+            }
+        }
+
+        while (it != ranges.end() && it->first <= end) {
+            end = std::max(end, it->second);
+            it = ranges.erase(it);
+        }
+
+        ranges[start] = end;
+        return true;   
     }
 };

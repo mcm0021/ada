@@ -10,6 +10,7 @@
 #include "S-PATH.h"
 #include "LM-SRPQ.h"
 #include "Mwp.h"
+#include "thread_pool.h"
 
 // ---------------------------------------------------------------------------
 // IQueryProcessor  —  common interface for all path-query algorithms
@@ -124,6 +125,7 @@ class MwpProcessor final : public IQueryProcessor {
     Mwp impl_;
     int window_size_;
     double garbage_collection_threshold_;
+    ThreadPool thread_pool_;
 
 public:
     MwpProcessor(FiniteStateAutomaton& fsa, streaming_graph& sg, Sink& sink,
@@ -131,7 +133,8 @@ public:
                     double garbage_collection_threshold = 0.5)
         : impl_(fsa, sg, sink)
         , window_size_(window_size)
-        , garbage_collection_threshold_(garbage_collection_threshold) {}
+        , garbage_collection_threshold_(garbage_collection_threshold)
+        , thread_pool_(1) {}
 
     void set_window_size(int window_size) override {
         window_size_ = window_size;
@@ -144,7 +147,11 @@ public:
     bool insert_edge(long long s, long long d, long long label,
                      long long timestamp) override {
         impl_.window_size = window_size_;
-        return impl_.insert_edge(s, d, label, timestamp);
+        // thread_pool_.enqueue([this, s, d, label, timestamp]() {
+        //     impl_.insert_edge(s, d, label, timestamp);
+        // });
+        impl_.insert_edge(s, d, label, timestamp);
+        return false;
     }
 
     void expire_forest(

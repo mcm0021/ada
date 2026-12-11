@@ -6,7 +6,12 @@
 #include <queue>
 #include <tuple>
 #include <unordered_set>
+#include <mutex>
+#include "ConcurrentHashMap.h"
 #define merge_long_long(s, d) (((unsigned long long)s<<32)|d)
+
+inline mutex time_set_mutex;
+inline mutex sink_mutex;
 
 class Mwp {
 public: 
@@ -14,8 +19,9 @@ public:
     streaming_graph &g;
     Sink &sink;
 
-    std::unordered_map<unsigned long long, vector<pair<unsigned long long, rooted_digraph*>>> graph_union; 
-    std::unordered_map<long long, rooted_digraph*> root_digraphs;
+    ConcurrentHashMap<unsigned long long, vector<pair<unsigned long long, rooted_digraph*>>> graph_union; 
+    ConcurrentHashMap<long long, rooted_digraph*> root_digraphs;
+    std::mutex graph_union_mutex;
     std::vector<rooted_digraph*> digraphs;
     std::vector<streaming_graph::expired_edge_info> total_deleted_edges;
     unsigned int window_size = 259200;
@@ -67,6 +73,7 @@ public:
                 static_cast<unsigned int>(edge.label));
         }
 
+        std::unordered_set<unsigned long long> graph_union_keys;
         for (rooted_digraph* digraph : digraphs) {
             MwpNode* root = digraph->get_root();
             std::unordered_set<MwpNode*> nodes{root};
@@ -75,6 +82,9 @@ public:
                     nodes.insert(edge->source);
                     nodes.insert(edge->destination);
                 }
+            }
+            for (MwpNode* node : nodes) {
+                graph_union_keys.insert(merge_long_long(node->node_ID, node->state));
             }
 
             for (auto map_it = digraph->adjacency_list.begin(); map_it != digraph->adjacency_list.end();) {
@@ -156,46 +166,61 @@ public:
             }
         }
 
-        for (auto map_it = graph_union.begin(); map_it != graph_union.end();) {
-            const unsigned int node_ID =
-                static_cast<unsigned int>(map_it->first >> 32);
-            const unsigned int state =
-                static_cast<unsigned int>(map_it->first & 0xFFFFFFFFu);
-            auto& references = map_it->second;
+        for (unsigned long long key : graph_union_keys) {
+            std::lock_guard<std::mutex> lock(graph_union_mutex);
+            auto result = graph_union.get(key);
+            if (!result.has_value()) {
+                continue;
+            }
+            const unsigned int node_ID = static_cast<unsigned int>(key >> 32);
+            const unsigned int state = static_cast<unsigned int>(key & 0xFFFFFFFFu);
+            auto& references = result.value();
             references.erase(
                 std::remove_if(references.begin(), references.end(),
                     [node_ID, state](const auto& entry) {
                         return entry.second->get_node(node_ID, state) == nullptr;
                     }),
                 references.end());
+            graph_union.remove(key);
             if (references.empty()) {
-                map_it = graph_union.erase(map_it);
-            } else {
-                ++map_it;
+                continue;
             }
+            graph_union.insert(key, references);
         }
     }
 
     bool insert_edge(long long s, long long d, long long label,
                      long long timestamp) {
 
-        total_deleted_edges.erase(
-            std::remove_if(total_deleted_edges.begin(), total_deleted_edges.end(),
-                [s, d, label, timestamp](const streaming_graph::expired_edge_info& edge) {
-                    return edge.src == s && edge.dst == d && edge.label == label &&
-                        edge.timestamp < timestamp;
-                }),
-            total_deleted_edges.end());
+        // total_deleted_edges.erase(
+        //     std::remove_if(total_deleted_edges.begin(), total_deleted_edges.end(),
+        //         [s, d, label, timestamp](const streaming_graph::expired_edge_info& edge) {
+        //             return edge.src == s && edge.dst == d && edge.label == label &&
+        //                 edge.timestamp < timestamp;
+        //         }),
+        //     total_deleted_edges.end());
 
         const unsigned long matches_before = sink.total_matches;
 
-        if (aut.getNextState(0, label) != -1 && root_digraphs.find(s) == root_digraphs.end()) {
+        if (aut.getNextState(0, label) != -1 &&
+            !root_digraphs.get(s).has_value()) {
             auto* nd = new rooted_digraph();
             nd->set_root(s, 0, 0, 0);
-            root_digraphs[s] = nd;
-            graph_union[merge_long_long(s, 0)].push_back({timestamp, nd});
+            root_digraphs.insert(s, nd);
+            {
+                std::lock_guard<std::mutex> lock(graph_union_mutex);
+                const auto key = merge_long_long(s, 0);
+                auto intermediate = graph_union.get(key);
+                if (intermediate.has_value()) {
+                    auto references = intermediate.value();
+                    references.push_back({timestamp, nd});
+                    graph_union.remove(key);
+                    graph_union.insert(key, references);
+                } else {
+                    graph_union.insert(key, std::vector<std::pair<unsigned long long, rooted_digraph*>>{{timestamp, nd}});
+                }
+            }
             digraphs.push_back(nd);
-            root_digraphs[s] = nd;
         }
 
         vector<pair<long long, long long>> vec = aut.getStatePairsWithTransition(label); // find all the state pairs that can accept this label
@@ -203,13 +228,23 @@ public:
             unsigned int src_state = fst;
             unsigned int dst_state = snd;
 
-            auto current_digraphs = graph_union[merge_long_long(s, src_state)];
-            for (auto& [_, digraph] : current_digraphs) {
+            std::optional<std::vector<std::pair<unsigned long long, rooted_digraph*>>> current_digraphs;
+            {
+                std::lock_guard<std::mutex> lock(graph_union_mutex);
+                current_digraphs = graph_union.get(merge_long_long(s, src_state));
+            }
+            
+            if (!current_digraphs.has_value()) {
+                continue;
+            }
+
+            for (auto& [_, digraph] : current_digraphs.value()) {
                 if (digraph->get_node(s, src_state) == nullptr) {
                     // If the source node doesn't exist in the digraph, skip this digraph
                     continue;
                 }
 
+                // cout << "Updating digraph for edge: " << s << " -> " << d << " with label: " << label << " at time: " << timestamp << endl;
                 update(digraph, s, src_state, d, dst_state, label, timestamp);
             }
         } 
@@ -241,6 +276,8 @@ public:
         }
 
 
+        time_set_mutex.lock();
+
         std::vector<std::pair<unsigned int, unsigned int>> src_ranges(
             src_node->time_ranges.begin(), src_node->time_ranges.end());
 
@@ -255,16 +292,35 @@ public:
             }
         }
 
+        time_set_mutex.unlock();
+
         if (!dst_node->time_ranges.empty() && !already_exists) {
             digraph->add_edge(src_node, dst_node, label, timestamp);
-            graph_union[merge_long_long(d, dst_state)].push_back(std::make_pair(timestamp, digraph));
+            {
+                std::lock_guard<std::mutex> lock(graph_union_mutex);
+                const auto key = merge_long_long(d, dst_state);
+                auto intermediate = graph_union.get(key);
+                if (intermediate.has_value()) {
+                    auto references = intermediate.value();
+                    references.push_back(std::make_pair(timestamp, digraph));
+                    graph_union.remove(key);
+                    graph_union.insert(key, references);
+                } else {
+                    graph_union.insert(key, std::vector<std::pair<unsigned long long, rooted_digraph*>>{{timestamp, digraph}});
+                }
+            }
         }
 
         if (times_changed) {
     
+            sink_mutex.lock();
+
             if (aut.isFinalState(dst_state) && d != digraph->get_root()->node_ID) {
+                // cout << "Match found: " << digraph->get_root()->node_ID << " -> " << d << " at time " << timestamp << endl;
                 sink.addEntry(digraph->get_root()->node_ID, d, timestamp);
             }
+
+            sink_mutex.unlock();
 
             std::map<long long, long long> map = aut.getAllSuccessors(dst_state);
             for (const auto& [next_label, next_state] : map) {
@@ -280,7 +336,7 @@ public:
 
     private:
     bool add_range(MwpNode* node, unsigned int start, unsigned int end) {
-        if (start >= end) return false>;
+        if (start >= end) return false;
 
         auto& ranges = node->time_ranges;
         auto it = ranges.upper_bound(start);

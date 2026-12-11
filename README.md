@@ -57,6 +57,11 @@ The LDBC (Linked Data Benchmark Council) schema is a standard for representing a
 
 ## Build
 
+Just:
+```bash
+g++ -O3 -std=c++17 -I./source   main.cpp   source/adwin/*.cpp   source/modes/*.cpp   source/ranking/*.cpp   -o streaming_rpq
+``` 
+
 The executable requires CMake 3.10 or newer and a C++17 compiler.
 
 ```bash

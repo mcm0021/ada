@@ -280,7 +280,7 @@ public:
 
     private:
     bool add_range(MwpNode* node, unsigned int start, unsigned int end) {
-        if (start >= end) return false>;
+        if (start >= end) return false;
 
         auto& ranges = node->time_ranges;
         auto it = ranges.upper_bound(start);
